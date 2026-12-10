@@ -51,8 +51,16 @@ spec:
       description: Cache key for the R package library.
     actions_base_url:
       type: string
-      default: https://raw.githubusercontent.com/hubverse-org/hubverse-actions/main
-      description: Base URL used to fetch shared hubverse-actions scripts when not present locally.
+      default: https://raw.githubusercontent.com/hubverse-org/hubverse-actions
+      description: Base URL used to fetch shared hubverse-actions scripts when not using actions_project.
+    actions_project:
+      type: string
+      default: ""
+      description: Path (e.g. hubverse/hubverse-actions) of a hubverse-actions mirror on this GitLab instance, fetched via the GitLab API with CI_JOB_TOKEN.
+    actions_ref:
+      type: string
+      default: v2
+      description: Git ref (tag, branch, or commit SHA) of hubverse-actions from which to fetch shared scripts.
 
 ---
 
@@ -71,6 +79,8 @@ $[[ inputs.job_name ]]:
     SCHEMA_BRANCH: "$[[ inputs.schema_branch ]]"
     COMMENT_HEADER: "$[[ inputs.comment_header ]]"
     ACTIONS_BASE_URL: "$[[ inputs.actions_base_url ]]"
+    ACTIONS_PROJECT: "$[[ inputs.actions_project ]]"
+    ACTIONS_REF: "$[[ inputs.actions_ref ]]"
     ACTIONS_DIR: "$CI_PROJECT_DIR/.hubverse-actions"
     SUMMARY_PATH: "$CI_PROJECT_DIR/validation-summary.md"
   cache:
@@ -107,8 +117,20 @@ $[[ inputs.job_name ]]:
         local dest="${ACTIONS_DIR}/${rel_path}"
         if [ -f "${rel_path}" ]; then
           cp "${rel_path}" "${dest}"
+        elif [ -n "${ACTIONS_PROJECT:-}" ]; then
+          local enc_project enc_path enc_ref
+          enc_project="$(printf '%s' "${ACTIONS_PROJECT}" | jq -sRr @uri)"
+          enc_path="$(printf '%s' "${rel_path}" | jq -sRr @uri)"
+          enc_ref="$(printf '%s' "${ACTIONS_REF}" | jq -sRr @uri)"
+          local auth_args=()
+          if [ -n "${CI_JOB_TOKEN:-}" ]; then
+            auth_args=(-H "JOB-TOKEN: ${CI_JOB_TOKEN}")
+          fi
+          curl --fail-with-body -sSL "${auth_args[@]}" \
+            "${CI_API_V4_URL}/projects/${enc_project}/repository/files/${enc_path}/raw?ref=${enc_ref}" \
+            -o "${dest}"
         else
-          curl --fail-with-body -sSL "${ACTIONS_BASE_URL}/${rel_path}" -o "${dest}"
+          curl --fail-with-body -sSL "${ACTIONS_BASE_URL%/}/${ACTIONS_REF}/${rel_path}" -o "${dest}"
         fi
       }
       fetch_script "gitlab/mr-comment.sh"
