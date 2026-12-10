@@ -108,8 +108,8 @@ $[[ inputs.job_name ]]:
         if (!requireNamespace("pak", quietly = TRUE)) install.packages("pak")
         if (!requireNamespace("jsonlite", quietly = TRUE)) pak::pak("jsonlite", upgrade = FALSE)
 
-        extra_repos <- jsonlite::fromJSON(Sys.getenv("EXTRA_REPOSITORIES", "[]"))
-        extra_pkgs <- jsonlite::fromJSON(Sys.getenv("EXTRA_PACKAGES", "[]"))
+        extra_repos <- as.character(unlist(jsonlite::fromJSON(Sys.getenv("EXTRA_REPOSITORIES", "[]"))))
+        extra_pkgs <- as.character(unlist(jsonlite::fromJSON(Sys.getenv("EXTRA_PACKAGES", "[]"))))
 
         repos <- c(CRAN = "https://p3m.dev/cran/__linux__/noble/latest")
         if (length(extra_repos) > 0) {
