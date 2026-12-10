@@ -18,8 +18,9 @@ spec:
       default: ""
       description: Path to a custom validations config file (empty uses hub-config/validations.yml).
     skip_submit_window_check:
-      type: boolean
-      default: false
+      type: string
+      default: "false"
+      options: ["true", "false"]
       description: Skip the submission window check.
     file_modification_check:
       type: string
@@ -32,8 +33,9 @@ spec:
         - none
       description: How to treat modification/deletion of previously submitted files.
     allow_submit_window_mods:
-      type: boolean
-      default: true
+      type: string
+      default: "true"
+      options: ["true", "false"]
       description: Allow modification/deletion of model-output files within their submission window.
     submit_window_ref_date_from:
       type: string
@@ -48,17 +50,20 @@ spec:
       description: Comma-separated task IDs derived from other task IDs (empty for none).
     # check_for_errors() passthrough
     verbose:
-      type: boolean
-      default: true
+      type: string
+      default: "true"
+      options: ["true", "false"]
       description: Print the result of every check before the summary.
     show_warnings:
-      type: boolean
-      default: false
+      type: string
+      default: "false"
+      options: ["true", "false"]
       description: Print check-level warnings inline with their checks.
     # commenting
     comment:
-      type: boolean
-      default: true
+      type: string
+      default: "true"
+      options: ["true", "false"]
       description: Post the result as a merge request comment.
     comment_header:
       type: string
@@ -66,14 +71,13 @@ spec:
       description: Key identifying the comment so re-running a commit edits it in place.
     # environment / setup
     extra_packages:
-      type: array
-      default: []
-      description: Additional R packages to install via pak notation (e.g., for custom validations.yml checks).
+      type: string
+      default: ""
+      description: Additional R packages to install, one pak spec per line (e.g., for custom validations.yml checks).
     extra_repositories:
-      type: array
-      default:
-        - https://hubverse-org.r-universe.dev
-      description: Extra R package repositories (e.g., internal CRAN mirror or r-universe).
+      type: string
+      default: https://hubverse-org.r-universe.dev
+      description: Extra R package repositories, one per line (e.g., internal CRAN mirror or r-universe).
     # GitLab job settings
     stage:
       type: string
@@ -91,40 +95,42 @@ spec:
       type: string
       default: hubverse-validate-submission-r-4.4.2
       description: Cache key for the R package library.
-    actions_base_url:
+    actions_repo:
       type: string
-      default: https://raw.githubusercontent.com/hubverse-org/hubverse-actions
-      description: Base URL used to fetch shared hubverse-actions scripts when not using actions_project.
+      default: https://github.com/hubverse-org/hubverse-actions.git
+      description: Git URL of hubverse-actions, used when actions_project is empty.
     actions_project:
       type: string
       default: ""
-      description: Path (e.g. hubverse/hubverse-actions) of a hubverse-actions mirror on this GitLab instance, fetched via the GitLab API with CI_JOB_TOKEN.
+      description: Path (e.g. hubverse/hubverse-actions) of a hubverse-actions mirror on this GitLab instance, fetched with CI_JOB_TOKEN.
     actions_ref:
       type: string
       default: v2
-      description: Git ref (tag, branch, or commit SHA) of hubverse-actions from which to fetch shared scripts.
+      description: Tag, branch or full commit SHA of hubverse-actions to run.
 
 ---
 
 $[[ inputs.job_name ]]:
   stage: $[[ inputs.stage ]]
   image: $[[ inputs.image ]]
-  # Only string inputs belong in variables:; GitLab substitutes standalone
-  # array/boolean inputs as native YAML types, which variables: rejects.
-  # Non-string inputs (extra_repositories, extra_packages, and boolean flags)
-  # are interpolated inside the script blocks below, where GitLab serializes
-  # them as strings.
   variables:
     R_LIBS: "$CI_PROJECT_DIR/.r-lib"
     HUB_PATH: "$[[ inputs.hub_path ]]"
     ROUND_ID_COL: "$[[ inputs.round_id_col ]]"
     OUTPUT_TYPE_ID_DATATYPE: "$[[ inputs.output_type_id_datatype ]]"
     VALIDATIONS_CFG_PATH: "$[[ inputs.validations_cfg_path ]]"
+    SKIP_SUBMIT_WINDOW_CHECK: "$[[ inputs.skip_submit_window_check ]]"
     FILE_MODIFICATION_CHECK: "$[[ inputs.file_modification_check ]]"
+    ALLOW_SUBMIT_WINDOW_MODS: "$[[ inputs.allow_submit_window_mods ]]"
     SUBMIT_WINDOW_REF_DATE_FROM: "$[[ inputs.submit_window_ref_date_from ]]"
     DERIVED_TASK_IDS: "$[[ inputs.derived_task_ids ]]"
+    VERBOSE: "$[[ inputs.verbose ]]"
+    SHOW_WARNINGS: "$[[ inputs.show_warnings ]]"
+    COMMENT: "$[[ inputs.comment ]]"
     COMMENT_HEADER: "$[[ inputs.comment_header ]]"
-    ACTIONS_BASE_URL: "$[[ inputs.actions_base_url ]]"
+    EXTRA_PACKAGES: "$[[ inputs.extra_packages ]]"
+    EXTRA_REPOSITORIES: "$[[ inputs.extra_repositories ]]"
+    ACTIONS_REPO: "$[[ inputs.actions_repo ]]"
     ACTIONS_PROJECT: "$[[ inputs.actions_project ]]"
     ACTIONS_REF: "$[[ inputs.actions_ref ]]"
     ACTIONS_DIR: "$CI_PROJECT_DIR/.hubverse-actions"
@@ -140,114 +146,19 @@ $[[ inputs.job_name ]]:
         - model-output/**/*
         - model-metadata/*
   before_script:
-    - rm -f "$SUMMARY_PATH"
+    - command -v git >/dev/null || { apt-get update -qq && apt-get install -y -qq --no-install-recommends git ca-certificates; }
     - |
-      # tzdata-legacy provides legacy timezone names (e.g. US/Eastern) used by
-      # some hubs' admin.json for submission window checks.
-      missing_sys=0
-      for cmd in git jq curl; do
-        command -v "$cmd" >/dev/null 2>&1 || missing_sys=1
-      done
-      [ -f /usr/share/zoneinfo/US/Eastern ] || missing_sys=1
-      if [ "$missing_sys" -eq 1 ] && command -v apt-get >/dev/null 2>&1; then
-        apt-get update -qq
-        pkgs="git jq curl ca-certificates libxml2 libnode-dev"
-        if apt-cache show libuv1t64 >/dev/null 2>&1; then
-          pkgs="$pkgs libuv1t64"
-        else
-          pkgs="$pkgs libuv1"
-        fi
-        if apt-cache show tzdata-legacy >/dev/null 2>&1; then
-          pkgs="$pkgs tzdata-legacy"
-        fi
-        apt-get install -y -qq --no-install-recommends $pkgs
+      if [ -n "$ACTIONS_PROJECT" ]; then
+        repo="${CI_SERVER_PROTOCOL}://gitlab-ci-token:${CI_JOB_TOKEN}@${CI_SERVER_FQDN}/${ACTIONS_PROJECT}.git"
+      else
+        repo="$ACTIONS_REPO"
       fi
-    - |
-      # Ensure the MR merge base commit is present locally for git diff.
-      if [ -n "${CI_MERGE_REQUEST_DIFF_BASE_SHA:-}" ]; then
-        if ! git cat-file -e "${CI_MERGE_REQUEST_DIFF_BASE_SHA}^{commit}" 2>/dev/null; then
-          git fetch --no-tags origin "${CI_MERGE_REQUEST_DIFF_BASE_SHA}"
-        fi
-      fi
-    - mkdir -p "$R_LIBS" "$ACTIONS_DIR/validate-submission" "$ACTIONS_DIR/gitlab"
-    - |
-      fetch_script() {
-        local rel_path="$1"
-        local dest="${ACTIONS_DIR}/${rel_path}"
-        if [ -f "${rel_path}" ]; then
-          cp "${rel_path}" "${dest}"
-        elif [ -n "${ACTIONS_PROJECT:-}" ]; then
-          local enc_project enc_path enc_ref
-          enc_project="$(printf '%s' "${ACTIONS_PROJECT}" | jq -sRr @uri)"
-          enc_path="$(printf '%s' "${rel_path}" | jq -sRr @uri)"
-          enc_ref="$(printf '%s' "${ACTIONS_REF}" | jq -sRr @uri)"
-          local auth_args=()
-          if [ -n "${CI_JOB_TOKEN:-}" ]; then
-            auth_args=(-H "JOB-TOKEN: ${CI_JOB_TOKEN}")
-          fi
-          curl --fail-with-body -sSL "${auth_args[@]}" \
-            "${CI_API_V4_URL}/projects/${enc_project}/repository/files/${enc_path}/raw?ref=${enc_ref}" \
-            -o "${dest}"
-        else
-          curl --fail-with-body -sSL "${ACTIONS_BASE_URL%/}/${ACTIONS_REF}/${rel_path}" -o "${dest}"
-        fi
-      }
-      fetch_script "gitlab/mr-comment.sh"
-      chmod +x "${ACTIONS_DIR}/gitlab/mr-comment.sh"
-      fetch_script "validate-submission/validate.R"
-      fetch_script "validate-submission/summary.R"
-    - |
-      export EXTRA_REPOSITORIES="$(printf '%s' '$[[ inputs.extra_repositories ]]' | jq -r '.[]')"
-      export EXTRA_PACKAGES="$(printf '%s' '$[[ inputs.extra_packages ]]' | jq -r '.[]')"
-      Rscript -e '
-        split_lines <- function(x) {
-          if (!nzchar(x)) return(character(0))
-          lines <- strsplit(x, "\n", fixed = TRUE)[[1]]
-          lines[nzchar(lines)]
-        }
-
-        extra_repos <- split_lines(Sys.getenv("EXTRA_REPOSITORIES", ""))
-        extra_pkgs <- split_lines(Sys.getenv("EXTRA_PACKAGES", ""))
-        pkgs <- unique(c("any::hubValidations", "any::sessioninfo", extra_pkgs))
-
-        is_installed <- function(spec) {
-          if (!grepl("^(any::)?[A-Za-z][A-Za-z0-9.]*$", spec)) return(FALSE)
-          requireNamespace(sub("^any::", "", spec), quietly = TRUE)
-        }
-        missing_pkgs <- pkgs[!vapply(pkgs, is_installed, logical(1))]
-
-        if (length(missing_pkgs) == 0) {
-          message("All required R packages are already installed; skipping installation.")
-          quit(status = 0)
-        }
-
-        cran <- "https://cloud.r-project.org"
-        if (file.exists("/etc/os-release")) {
-          os_rel <- readLines("/etc/os-release", warn = FALSE)
-          codename <- sub("^VERSION_CODENAME=", "", grep("^VERSION_CODENAME=", os_rel, value = TRUE)[1])
-          codename <- gsub("^\"|\"$", "", codename)
-          if (!is.na(codename) && nzchar(codename) &&
-              codename %in% c("focal", "jammy", "noble", "bullseye", "bookworm", "trixie")) {
-            cran <- paste0("https://p3m.dev/cran/__linux__/", codename, "/latest")
-          }
-        }
-        repos <- c(CRAN = cran)
-        if (length(extra_repos) > 0) {
-          names(extra_repos) <- paste0("EXTRA_", seq_along(extra_repos))
-          repos <- c(extra_repos, repos)
-        }
-        options(repos = repos)
-
-        if (!requireNamespace("pak", quietly = TRUE)) install.packages("pak")
-        pak::pak(missing_pkgs, upgrade = FALSE)
-      '
+      git init -q "$ACTIONS_DIR"
+      git -C "$ACTIONS_DIR" fetch -q --depth 1 "$repo" "$ACTIONS_REF"
+      git -C "$ACTIONS_DIR" checkout -q FETCH_HEAD
+    - bash "$ACTIONS_DIR/gitlab/setup.sh" any::hubValidations any::sessioninfo
   script:
-    - |
-      export SKIP_SUBMIT_WINDOW_CHECK="$[[ inputs.skip_submit_window_check ]]"
-      export ALLOW_SUBMIT_WINDOW_MODS="$[[ inputs.allow_submit_window_mods ]]"
-      export VERBOSE="$[[ inputs.verbose ]]"
-      export SHOW_WARNINGS="$[[ inputs.show_warnings ]]"
-      Rscript "${ACTIONS_DIR}/validate-submission/validate.R"
+    - Rscript "$ACTIONS_DIR/validate-submission/validate.R"
   after_script:
     - |
       if [ ! -s "$SUMMARY_PATH" ]; then
@@ -258,8 +169,8 @@ $[[ inputs.job_name ]]:
       EOF
       fi
     - |
-      if [ "$[[ inputs.comment ]]" = "true" ] && [ -f "${ACTIONS_DIR}/gitlab/mr-comment.sh" ]; then
-        bash "${ACTIONS_DIR}/gitlab/mr-comment.sh" "$SUMMARY_PATH" "$COMMENT_HEADER" "${CI_COMMIT_SHA:-}"
+      if [ "$COMMENT" = "true" ]; then
+        bash "$ACTIONS_DIR/gitlab/mr-comment.sh" "$SUMMARY_PATH" "$COMMENT_HEADER" "$CI_COMMIT_SHA"
       fi
   artifacts:
     when: always

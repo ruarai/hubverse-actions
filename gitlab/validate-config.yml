@@ -15,8 +15,9 @@ spec:
       description: Branch of the hubverse-schemas repository to read the schema from.
     # commenting
     comment:
-      type: boolean
-      default: true
+      type: string
+      default: "true"
+      options: ["true", "false"]
       description: Post the result as a merge request comment.
     comment_header:
       type: string
@@ -24,10 +25,9 @@ spec:
       description: Key identifying the comment so re-running a commit edits it in place.
     # environment / setup
     extra_repositories:
-      type: array
-      default:
-        - https://hubverse-org.r-universe.dev
-      description: Extra R package repositories (e.g., internal CRAN mirror or r-universe).
+      type: string
+      default: https://hubverse-org.r-universe.dev
+      description: Extra R package repositories, one per line (e.g., internal CRAN mirror or r-universe).
     # GitLab job settings
     stage:
       type: string
@@ -45,36 +45,33 @@ spec:
       type: string
       default: hubverse-validate-config-r-4.4.2
       description: Cache key for the R package library.
-    actions_base_url:
+    actions_repo:
       type: string
-      default: https://raw.githubusercontent.com/hubverse-org/hubverse-actions
-      description: Base URL used to fetch shared hubverse-actions scripts when not using actions_project.
+      default: https://github.com/hubverse-org/hubverse-actions.git
+      description: Git URL of hubverse-actions, used when actions_project is empty.
     actions_project:
       type: string
       default: ""
-      description: Path (e.g. hubverse/hubverse-actions) of a hubverse-actions mirror on this GitLab instance, fetched via the GitLab API with CI_JOB_TOKEN.
+      description: Path (e.g. hubverse/hubverse-actions) of a hubverse-actions mirror on this GitLab instance, fetched with CI_JOB_TOKEN.
     actions_ref:
       type: string
       default: v2
-      description: Git ref (tag, branch, or commit SHA) of hubverse-actions from which to fetch shared scripts.
+      description: Tag, branch or full commit SHA of hubverse-actions to run.
 
 ---
 
 $[[ inputs.job_name ]]:
   stage: $[[ inputs.stage ]]
   image: $[[ inputs.image ]]
-  # Only string inputs belong in variables:; GitLab substitutes standalone
-  # array/boolean inputs as native YAML types, which variables: rejects.
-  # Non-string inputs (extra_repositories, comment) are
-  # interpolated inside the script blocks below, where GitLab serializes them
-  # as strings.
   variables:
     R_LIBS: "$CI_PROJECT_DIR/.r-lib"
     HUB_PATH: "$[[ inputs.hub_path ]]"
     SCHEMA_VERSION: "$[[ inputs.schema_version ]]"
     SCHEMA_BRANCH: "$[[ inputs.schema_branch ]]"
+    COMMENT: "$[[ inputs.comment ]]"
     COMMENT_HEADER: "$[[ inputs.comment_header ]]"
-    ACTIONS_BASE_URL: "$[[ inputs.actions_base_url ]]"
+    EXTRA_REPOSITORIES: "$[[ inputs.extra_repositories ]]"
+    ACTIONS_REPO: "$[[ inputs.actions_repo ]]"
     ACTIONS_PROJECT: "$[[ inputs.actions_project ]]"
     ACTIONS_REF: "$[[ inputs.actions_ref ]]"
     ACTIONS_DIR: "$CI_PROJECT_DIR/.hubverse-actions"
@@ -90,94 +87,19 @@ $[[ inputs.job_name ]]:
         - hub-config/**/*
     - if: '$CI_PIPELINE_SOURCE == "web"'
   before_script:
-    - rm -f "$SUMMARY_PATH"
+    - command -v git >/dev/null || { apt-get update -qq && apt-get install -y -qq --no-install-recommends git ca-certificates; }
     - |
-      missing_tools=0
-      for cmd in git jq curl; do
-        command -v "$cmd" >/dev/null 2>&1 || missing_tools=1
-      done
-      if [ "$missing_tools" -eq 1 ] && command -v apt-get >/dev/null 2>&1; then
-        apt-get update -qq
-        pkgs="git jq curl ca-certificates libxml2 libnode-dev"
-        if apt-cache show libuv1t64 >/dev/null 2>&1; then
-          pkgs="$pkgs libuv1t64"
-        else
-          pkgs="$pkgs libuv1"
-        fi
-        apt-get install -y -qq --no-install-recommends $pkgs
+      if [ -n "$ACTIONS_PROJECT" ]; then
+        repo="${CI_SERVER_PROTOCOL}://gitlab-ci-token:${CI_JOB_TOKEN}@${CI_SERVER_FQDN}/${ACTIONS_PROJECT}.git"
+      else
+        repo="$ACTIONS_REPO"
       fi
-    - mkdir -p "$R_LIBS" "$ACTIONS_DIR/validate-config" "$ACTIONS_DIR/gitlab"
-    - |
-      fetch_script() {
-        local rel_path="$1"
-        local dest="${ACTIONS_DIR}/${rel_path}"
-        if [ -f "${rel_path}" ]; then
-          cp "${rel_path}" "${dest}"
-        elif [ -n "${ACTIONS_PROJECT:-}" ]; then
-          local enc_project enc_path enc_ref
-          enc_project="$(printf '%s' "${ACTIONS_PROJECT}" | jq -sRr @uri)"
-          enc_path="$(printf '%s' "${rel_path}" | jq -sRr @uri)"
-          enc_ref="$(printf '%s' "${ACTIONS_REF}" | jq -sRr @uri)"
-          local auth_args=()
-          if [ -n "${CI_JOB_TOKEN:-}" ]; then
-            auth_args=(-H "JOB-TOKEN: ${CI_JOB_TOKEN}")
-          fi
-          curl --fail-with-body -sSL "${auth_args[@]}" \
-            "${CI_API_V4_URL}/projects/${enc_project}/repository/files/${enc_path}/raw?ref=${enc_ref}" \
-            -o "${dest}"
-        else
-          curl --fail-with-body -sSL "${ACTIONS_BASE_URL%/}/${ACTIONS_REF}/${rel_path}" -o "${dest}"
-        fi
-      }
-      fetch_script "gitlab/mr-comment.sh"
-      chmod +x "${ACTIONS_DIR}/gitlab/mr-comment.sh"
-      fetch_script "validate-config/validate.R"
-      fetch_script "validate-config/summary.R"
-    - |
-      export EXTRA_REPOSITORIES="$(printf '%s' '$[[ inputs.extra_repositories ]]' | jq -r '.[]')"
-      Rscript -e '
-        split_lines <- function(x) {
-          if (!nzchar(x)) return(character(0))
-          lines <- strsplit(x, "\n", fixed = TRUE)[[1]]
-          lines[nzchar(lines)]
-        }
-
-        extra_repos <- split_lines(Sys.getenv("EXTRA_REPOSITORIES", ""))
-        pkgs <- c("any::hubAdmin", "any::sessioninfo")
-
-        is_installed <- function(spec) {
-          if (!grepl("^(any::)?[A-Za-z][A-Za-z0-9.]*$", spec)) return(FALSE)
-          requireNamespace(sub("^any::", "", spec), quietly = TRUE)
-        }
-        missing_pkgs <- pkgs[!vapply(pkgs, is_installed, logical(1))]
-
-        if (length(missing_pkgs) == 0) {
-          message("All required R packages are already installed; skipping installation.")
-          quit(status = 0)
-        }
-
-        cran <- "https://cloud.r-project.org"
-        if (file.exists("/etc/os-release")) {
-          os_rel <- readLines("/etc/os-release", warn = FALSE)
-          codename <- sub("^VERSION_CODENAME=", "", grep("^VERSION_CODENAME=", os_rel, value = TRUE)[1])
-          codename <- gsub("^\"|\"$", "", codename)
-          if (!is.na(codename) && nzchar(codename) &&
-              codename %in% c("focal", "jammy", "noble", "bullseye", "bookworm", "trixie")) {
-            cran <- paste0("https://p3m.dev/cran/__linux__/", codename, "/latest")
-          }
-        }
-        repos <- c(CRAN = cran)
-        if (length(extra_repos) > 0) {
-          names(extra_repos) <- paste0("EXTRA_", seq_along(extra_repos))
-          repos <- c(extra_repos, repos)
-        }
-        options(repos = repos)
-
-        if (!requireNamespace("pak", quietly = TRUE)) install.packages("pak")
-        pak::pak(missing_pkgs, upgrade = FALSE)
-      '
+      git init -q "$ACTIONS_DIR"
+      git -C "$ACTIONS_DIR" fetch -q --depth 1 "$repo" "$ACTIONS_REF"
+      git -C "$ACTIONS_DIR" checkout -q FETCH_HEAD
+    - bash "$ACTIONS_DIR/gitlab/setup.sh" any::hubAdmin any::sessioninfo
   script:
-    - Rscript "${ACTIONS_DIR}/validate-config/validate.R"
+    - Rscript "$ACTIONS_DIR/validate-config/validate.R"
   after_script:
     - |
       if [ ! -s "$SUMMARY_PATH" ]; then
@@ -188,8 +110,8 @@ $[[ inputs.job_name ]]:
       EOF
       fi
     - |
-      if [ "$[[ inputs.comment ]]" = "true" ] && [ -f "${ACTIONS_DIR}/gitlab/mr-comment.sh" ]; then
-        bash "${ACTIONS_DIR}/gitlab/mr-comment.sh" "$SUMMARY_PATH" "$COMMENT_HEADER" "${CI_COMMIT_SHA:-}"
+      if [ "$COMMENT" = "true" ]; then
+        bash "$ACTIONS_DIR/gitlab/mr-comment.sh" "$SUMMARY_PATH" "$COMMENT_HEADER" "$CI_COMMIT_SHA"
       fi
   artifacts:
     when: always

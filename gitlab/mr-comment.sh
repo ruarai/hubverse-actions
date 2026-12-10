@@ -9,7 +9,6 @@ set -euo pipefail
 SUMMARY_FILE="${1:-validation-summary.md}"
 HEADER="${2:-hubverse-validation}"
 REVISION="${3:-}"
-MAX_COMMENT_CHARS="${MAX_COMMENT_CHARS:-500000}"
 
 if [ -z "${GITLAB_MR_COMMENT_TOKEN:-}" ]; then
   echo "GITLAB_MR_COMMENT_TOKEN is not set; skipping MR comment."
@@ -18,11 +17,6 @@ fi
 
 if [ -z "${CI_MERGE_REQUEST_IID:-}" ]; then
   echo "CI_MERGE_REQUEST_IID is not set; skipping MR comment."
-  exit 0
-fi
-
-if [ -z "${CI_API_V4_URL:-}" ] || [ -z "${CI_PROJECT_ID:-}" ]; then
-  echo "CI_API_V4_URL or CI_PROJECT_ID is not set; skipping MR comment."
   exit 0
 fi
 
@@ -47,16 +41,8 @@ else
   MARKER="<!-- hubverse-comment:${HEADER} -->"
 fi
 
+# summary.R keeps the summary well under GitLab's comment limit.
 SUMMARY_CONTENT="$(cat "${SUMMARY_FILE}")"
-if [ "${#SUMMARY_CONTENT}" -gt "${MAX_COMMENT_CHARS}" ]; then
-  TRUNCATED_NOTICE=$'\n\n---\n_Validation output was truncated to fit GitLab comment limits.'
-  if [ -n "${CI_JOB_URL:-}" ]; then
-    TRUNCATED_NOTICE="${TRUNCATED_NOTICE} See full summary in the job artifacts: ${CI_JOB_URL}_"
-  else
-    TRUNCATED_NOTICE="${TRUNCATED_NOTICE} See full summary in the job artifacts._"
-  fi
-  SUMMARY_CONTENT="${SUMMARY_CONTENT:0:${MAX_COMMENT_CHARS}}${TRUNCATED_NOTICE}"
-fi
 
 FOOTER=""
 if [ -n "${REVISION}" ]; then
