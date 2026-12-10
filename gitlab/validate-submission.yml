@@ -1,0 +1,199 @@
+spec:
+  inputs:
+    # validate_pr() passthrough
+    hub_path:
+      type: string
+      default: "."
+      description: Path to the hub, relative to the checkout root.
+    round_id_col:
+      type: string
+      default: ""
+      description: Name of the column containing round IDs (leave empty unless unconfigured in tasks.json).
+    output_type_id_datatype:
+      type: string
+      default: from_config
+      description: Data type to coerce output_type_id to (from_config, auto, character, double, integer, logical, Date).
+    validations_cfg_path:
+      type: string
+      default: ""
+      description: Path to a custom validations config file (empty uses hub-config/validations.yml).
+    skip_submit_window_check:
+      type: boolean
+      default: false
+      description: Skip the submission window check.
+    file_modification_check:
+      type: string
+      default: error
+      options:
+        - error
+        - failure
+        - warn
+        - message
+        - none
+      description: How to treat modification/deletion of previously submitted files.
+    allow_submit_window_mods:
+      type: boolean
+      default: true
+      description: Allow modification/deletion of model-output files within their submission window.
+    submit_window_ref_date_from:
+      type: string
+      default: file
+      options:
+        - file
+        - file_path
+      description: Where to take the submission window reference date from.
+    derived_task_ids:
+      type: string
+      default: ""
+      description: Comma-separated task IDs derived from other task IDs (empty for none).
+    # check_for_errors() passthrough
+    verbose:
+      type: boolean
+      default: true
+      description: Print the result of every check before the summary.
+    show_warnings:
+      type: boolean
+      default: false
+      description: Print check-level warnings inline with their checks.
+    # commenting
+    comment:
+      type: boolean
+      default: true
+      description: Post the result as a merge request comment.
+    comment_header:
+      type: string
+      default: submission-validation
+      description: Key identifying the comment so re-running a commit edits it in place.
+    # environment / setup
+    extra_packages:
+      type: array
+      default: []
+      description: Additional R packages to install via pak notation (e.g., for custom validations.yml checks).
+    extra_repositories:
+      type: array
+      default:
+        - https://hubverse-org.r-universe.dev
+      description: Extra R package repositories (e.g., internal CRAN mirror or r-universe).
+    # GitLab job settings
+    stage:
+      type: string
+      default: validate
+      description: Pipeline stage in which the validation job runs.
+    job_name:
+      type: string
+      default: validate-submission
+      description: Name of the GitLab CI job.
+    image:
+      type: string
+      default: rocker/r-ver:4.4.2
+      description: Container image with R installed.
+    cache_key:
+      type: string
+      default: hubverse-validate-submission-r-4.4.2
+      description: Cache key for the R package library.
+    actions_base_url:
+      type: string
+      default: https://raw.githubusercontent.com/hubverse-org/hubverse-actions/main
+      description: Base URL used to fetch shared hubverse-actions scripts when not present locally.
+
+---
+
+$[[ inputs.job_name ]]:
+  stage: $[[ inputs.stage ]]
+  image: $[[ inputs.image ]]
+  variables:
+    GIT_DEPTH: "0"
+    R_LIBS: "$CI_PROJECT_DIR/.r-lib"
+    HUB_PATH: "$[[ inputs.hub_path ]]"
+    ROUND_ID_COL: "$[[ inputs.round_id_col ]]"
+    OUTPUT_TYPE_ID_DATATYPE: "$[[ inputs.output_type_id_datatype ]]"
+    VALIDATIONS_CFG_PATH: "$[[ inputs.validations_cfg_path ]]"
+    SKIP_SUBMIT_WINDOW_CHECK: "$[[ inputs.skip_submit_window_check ]]"
+    FILE_MODIFICATION_CHECK: "$[[ inputs.file_modification_check ]]"
+    ALLOW_SUBMIT_WINDOW_MODS: "$[[ inputs.allow_submit_window_mods ]]"
+    SUBMIT_WINDOW_REF_DATE_FROM: "$[[ inputs.submit_window_ref_date_from ]]"
+    DERIVED_TASK_IDS: "$[[ inputs.derived_task_ids ]]"
+    VERBOSE: "$[[ inputs.verbose ]]"
+    SHOW_WARNINGS: "$[[ inputs.show_warnings ]]"
+    COMMENT: "$[[ inputs.comment ]]"
+    COMMENT_HEADER: "$[[ inputs.comment_header ]]"
+    EXTRA_PACKAGES: '$[[ inputs.extra_packages ]]'
+    EXTRA_REPOSITORIES: '$[[ inputs.extra_repositories ]]'
+    ACTIONS_BASE_URL: "$[[ inputs.actions_base_url ]]"
+    ACTIONS_DIR: "$CI_PROJECT_DIR/.hubverse-actions"
+    SUMMARY_PATH: "$CI_PROJECT_DIR/validation-summary.md"
+  cache:
+    key: "$[[ inputs.cache_key ]]"
+    paths:
+      - .r-lib/
+    when: always
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+      changes:
+        - model-output/**/*
+        - model-metadata/*
+  before_script:
+    - rm -f "$SUMMARY_PATH"
+    # tzdata-legacy provides legacy timezone names (e.g. US/Eastern) used by
+    # some hubs' admin.json for submission window checks.
+    - apt-get update -qq && apt-get install -y -qq --no-install-recommends git jq curl ca-certificates libxml2 libnode-dev libuv1t64 tzdata-legacy
+    - |
+      # Ensure the MR merge base commit is present locally for git diff.
+      if [ -n "${CI_MERGE_REQUEST_DIFF_BASE_SHA:-}" ]; then
+        if ! git cat-file -e "${CI_MERGE_REQUEST_DIFF_BASE_SHA}^{commit}" 2>/dev/null; then
+          git fetch --no-tags origin "${CI_MERGE_REQUEST_DIFF_BASE_SHA}"
+        fi
+      fi
+    - mkdir -p "$R_LIBS" "$ACTIONS_DIR/validate-submission" "$ACTIONS_DIR/gitlab"
+    - |
+      fetch_script() {
+        local rel_path="$1"
+        local dest="${ACTIONS_DIR}/${rel_path}"
+        if [ -f "${rel_path}" ]; then
+          cp "${rel_path}" "${dest}"
+        else
+          curl --fail-with-body -sSL "${ACTIONS_BASE_URL}/${rel_path}" -o "${dest}"
+        fi
+      }
+      fetch_script "gitlab/mr-comment.sh"
+      chmod +x "${ACTIONS_DIR}/gitlab/mr-comment.sh"
+      fetch_script "validate-submission/validate.R"
+      fetch_script "validate-submission/summary.R"
+    - |
+      Rscript -e '
+        if (!requireNamespace("pak", quietly = TRUE)) install.packages("pak")
+        if (!requireNamespace("jsonlite", quietly = TRUE)) pak::pak("jsonlite", upgrade = FALSE)
+
+        extra_repos <- jsonlite::fromJSON(Sys.getenv("EXTRA_REPOSITORIES", "[]"))
+        extra_pkgs <- jsonlite::fromJSON(Sys.getenv("EXTRA_PACKAGES", "[]"))
+
+        repos <- c(CRAN = "https://p3m.dev/cran/__linux__/noble/latest")
+        if (length(extra_repos) > 0) {
+          names(extra_repos) <- paste0("EXTRA_", seq_along(extra_repos))
+          repos <- c(extra_repos, repos)
+        }
+        options(repos = repos)
+
+        pkgs <- unique(c("any::hubValidations", "any::sessioninfo", extra_pkgs))
+        pak::pak(pkgs, upgrade = FALSE)
+      '
+  script:
+    - Rscript "${ACTIONS_DIR}/validate-submission/validate.R"
+  after_script:
+    - |
+      if [ ! -s "$SUMMARY_PATH" ]; then
+        cat > "$SUMMARY_PATH" <<'EOF'
+      ## Submission validation
+
+      :x: **Validation did not complete.** The workflow failed before it could check this submission, which usually points at the hub's CI rather than the submission itself. The workflow log has the detail.
+      EOF
+      fi
+    - |
+      if [ "${COMMENT}" = "true" ] && [ -f "${ACTIONS_DIR}/gitlab/mr-comment.sh" ]; then
+        bash "${ACTIONS_DIR}/gitlab/mr-comment.sh" "$SUMMARY_PATH" "$COMMENT_HEADER" "${CI_COMMIT_SHA:-}"
+      fi
+  artifacts:
+    when: always
+    expire_in: 7 days
+    paths:
+      - validation-summary.md
