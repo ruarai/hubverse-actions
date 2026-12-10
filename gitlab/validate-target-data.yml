@@ -1,0 +1,256 @@
+spec:
+  inputs:
+    # validate_target_pr() passthrough
+    hub_path:
+      type: string
+      default: "."
+      description: Path to the hub, relative to the checkout root.
+    output_type_id_datatype:
+      type: string
+      default: from_config
+      description: Data type to coerce output_type_id to (from_config, auto, character, double, integer, logical, Date).
+    date_col:
+      type: string
+      default: ""
+      description: Name of the column holding observation dates when not a task ID (ignored if target-data.json is configured).
+    allow_extra_dates:
+      type: boolean
+      default: false
+      description: Allow time-series date values that are not in tasks.json.
+    round_id:
+      type: string
+      default: default
+      description: Round ID naming the block of custom validation checks to run.
+    validations_cfg_path:
+      type: string
+      default: ""
+      description: Path to a custom validations config file (empty uses hub-config/validations.yml).
+    file_modification_check:
+      type: string
+      default: none
+      options:
+        - none
+        - message
+        - failure
+        - error
+      description: How to treat modification/deletion of previously submitted target data files.
+    allow_target_type_deletion:
+      type: boolean
+      default: false
+      description: Allow a merge request to delete every file of a target type.
+    # check_for_errors() passthrough
+    verbose:
+      type: boolean
+      default: true
+      description: Print the result of every check before the summary.
+    show_warnings:
+      type: boolean
+      default: false
+      description: Print check-level warnings inline with their checks.
+    # commenting
+    comment:
+      type: boolean
+      default: true
+      description: Post the result as a merge request comment.
+    comment_header:
+      type: string
+      default: target-data-validation
+      description: Key identifying the comment so re-running a commit edits it in place.
+    # environment / setup
+    extra_packages:
+      type: array
+      default: []
+      description: Additional R packages to install via pak notation (e.g., for custom validations.yml checks).
+    extra_repositories:
+      type: array
+      default:
+        - https://hubverse-org.r-universe.dev
+      description: Extra R package repositories (e.g., internal CRAN mirror or r-universe).
+    # GitLab job settings
+    stage:
+      type: string
+      default: validate
+      description: Pipeline stage in which the validation job runs.
+    job_name:
+      type: string
+      default: validate-target-data
+      description: Name of the GitLab CI job.
+    image:
+      type: string
+      default: rocker/r-ver:4.4.2
+      description: Container image with R installed.
+    cache_key:
+      type: string
+      default: hubverse-validate-target-data-r-4.4.2
+      description: Cache key for the R package library.
+    actions_base_url:
+      type: string
+      default: https://raw.githubusercontent.com/hubverse-org/hubverse-actions
+      description: Base URL used to fetch shared hubverse-actions scripts when not using actions_project.
+    actions_project:
+      type: string
+      default: ""
+      description: Path (e.g. hubverse/hubverse-actions) of a hubverse-actions mirror on this GitLab instance, fetched via the GitLab API with CI_JOB_TOKEN.
+    actions_ref:
+      type: string
+      default: v2
+      description: Git ref (tag, branch, or commit SHA) of hubverse-actions from which to fetch shared scripts.
+
+---
+
+$[[ inputs.job_name ]]:
+  stage: $[[ inputs.stage ]]
+  image: $[[ inputs.image ]]
+  # Only string inputs belong in variables:; GitLab substitutes standalone
+  # array/boolean inputs as native YAML types, which variables: rejects.
+  # Non-string inputs (extra_repositories, extra_packages, and boolean flags)
+  # are interpolated inside the script blocks below, where GitLab serializes
+  # them as strings.
+  variables:
+    R_LIBS: "$CI_PROJECT_DIR/.r-lib"
+    HUB_PATH: "$[[ inputs.hub_path ]]"
+    OUTPUT_TYPE_ID_DATATYPE: "$[[ inputs.output_type_id_datatype ]]"
+    DATE_COL: "$[[ inputs.date_col ]]"
+    ROUND_ID: "$[[ inputs.round_id ]]"
+    VALIDATIONS_CFG_PATH: "$[[ inputs.validations_cfg_path ]]"
+    FILE_MODIFICATION_CHECK: "$[[ inputs.file_modification_check ]]"
+    COMMENT_HEADER: "$[[ inputs.comment_header ]]"
+    ACTIONS_BASE_URL: "$[[ inputs.actions_base_url ]]"
+    ACTIONS_PROJECT: "$[[ inputs.actions_project ]]"
+    ACTIONS_REF: "$[[ inputs.actions_ref ]]"
+    ACTIONS_DIR: "$CI_PROJECT_DIR/.hubverse-actions"
+    SUMMARY_PATH: "$CI_PROJECT_DIR/validation-summary.md"
+  cache:
+    key: "$[[ inputs.cache_key ]]"
+    paths:
+      - .r-lib/
+    when: always
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+      changes:
+        - target-data/time-series.*
+        - target-data/time-series/**/*
+        - target-data/oracle-output.*
+        - target-data/oracle-output/**/*
+  before_script:
+    - rm -f "$SUMMARY_PATH"
+    - |
+      missing_tools=0
+      for cmd in git jq curl; do
+        command -v "$cmd" >/dev/null 2>&1 || missing_tools=1
+      done
+      if [ "$missing_tools" -eq 1 ] && command -v apt-get >/dev/null 2>&1; then
+        apt-get update -qq
+        pkgs="git jq curl ca-certificates libxml2 libnode-dev"
+        if apt-cache show libuv1t64 >/dev/null 2>&1; then
+          pkgs="$pkgs libuv1t64"
+        else
+          pkgs="$pkgs libuv1"
+        fi
+        apt-get install -y -qq --no-install-recommends $pkgs
+      fi
+    - |
+      # Ensure the MR merge base commit is present locally for git diff.
+      if [ -n "${CI_MERGE_REQUEST_DIFF_BASE_SHA:-}" ]; then
+        if ! git cat-file -e "${CI_MERGE_REQUEST_DIFF_BASE_SHA}^{commit}" 2>/dev/null; then
+          git fetch --no-tags origin "${CI_MERGE_REQUEST_DIFF_BASE_SHA}"
+        fi
+      fi
+    - mkdir -p "$R_LIBS" "$ACTIONS_DIR/validate-target-data" "$ACTIONS_DIR/validate-submission" "$ACTIONS_DIR/gitlab"
+    - |
+      fetch_script() {
+        local rel_path="$1"
+        local dest="${ACTIONS_DIR}/${rel_path}"
+        if [ -f "${rel_path}" ]; then
+          cp "${rel_path}" "${dest}"
+        elif [ -n "${ACTIONS_PROJECT:-}" ]; then
+          local enc_project enc_path enc_ref
+          enc_project="$(printf '%s' "${ACTIONS_PROJECT}" | jq -sRr @uri)"
+          enc_path="$(printf '%s' "${rel_path}" | jq -sRr @uri)"
+          enc_ref="$(printf '%s' "${ACTIONS_REF}" | jq -sRr @uri)"
+          local auth_args=()
+          if [ -n "${CI_JOB_TOKEN:-}" ]; then
+            auth_args=(-H "JOB-TOKEN: ${CI_JOB_TOKEN}")
+          fi
+          curl --fail-with-body -sSL "${auth_args[@]}" \
+            "${CI_API_V4_URL}/projects/${enc_project}/repository/files/${enc_path}/raw?ref=${enc_ref}" \
+            -o "${dest}"
+        else
+          curl --fail-with-body -sSL "${ACTIONS_BASE_URL%/}/${ACTIONS_REF}/${rel_path}" -o "${dest}"
+        fi
+      }
+      fetch_script "gitlab/mr-comment.sh"
+      chmod +x "${ACTIONS_DIR}/gitlab/mr-comment.sh"
+      fetch_script "validate-target-data/validate.R"
+      # validate-target-data/validate.R sources ../validate-submission/summary.R
+      fetch_script "validate-submission/summary.R"
+    - |
+      export EXTRA_REPOSITORIES="$(printf '%s' '$[[ inputs.extra_repositories ]]' | jq -r '.[]')"
+      export EXTRA_PACKAGES="$(printf '%s' '$[[ inputs.extra_packages ]]' | jq -r '.[]')"
+      Rscript -e '
+        split_lines <- function(x) {
+          if (!nzchar(x)) return(character(0))
+          lines <- strsplit(x, "\n", fixed = TRUE)[[1]]
+          lines[nzchar(lines)]
+        }
+
+        extra_repos <- split_lines(Sys.getenv("EXTRA_REPOSITORIES", ""))
+        extra_pkgs <- split_lines(Sys.getenv("EXTRA_PACKAGES", ""))
+        pkgs <- unique(c("any::hubValidations", "any::sessioninfo", extra_pkgs))
+
+        is_installed <- function(spec) {
+          if (!grepl("^(any::)?[A-Za-z][A-Za-z0-9.]*$", spec)) return(FALSE)
+          requireNamespace(sub("^any::", "", spec), quietly = TRUE)
+        }
+        missing_pkgs <- pkgs[!vapply(pkgs, is_installed, logical(1))]
+
+        if (length(missing_pkgs) == 0) {
+          message("All required R packages are already installed; skipping installation.")
+          quit(status = 0)
+        }
+
+        cran <- "https://cloud.r-project.org"
+        if (file.exists("/etc/os-release")) {
+          os_rel <- readLines("/etc/os-release", warn = FALSE)
+          codename <- sub("^VERSION_CODENAME=", "", grep("^VERSION_CODENAME=", os_rel, value = TRUE)[1])
+          codename <- gsub("^\"|\"$", "", codename)
+          if (!is.na(codename) && nzchar(codename) &&
+              codename %in% c("focal", "jammy", "noble", "bullseye", "bookworm", "trixie")) {
+            cran <- paste0("https://p3m.dev/cran/__linux__/", codename, "/latest")
+          }
+        }
+        repos <- c(CRAN = cran)
+        if (length(extra_repos) > 0) {
+          names(extra_repos) <- paste0("EXTRA_", seq_along(extra_repos))
+          repos <- c(extra_repos, repos)
+        }
+        options(repos = repos)
+
+        if (!requireNamespace("pak", quietly = TRUE)) install.packages("pak")
+        pak::pak(missing_pkgs, upgrade = FALSE)
+      '
+  script:
+    - |
+      export ALLOW_EXTRA_DATES="$[[ inputs.allow_extra_dates ]]"
+      export ALLOW_TARGET_TYPE_DELETION="$[[ inputs.allow_target_type_deletion ]]"
+      export VERBOSE="$[[ inputs.verbose ]]"
+      export SHOW_WARNINGS="$[[ inputs.show_warnings ]]"
+      Rscript "${ACTIONS_DIR}/validate-target-data/validate.R"
+  after_script:
+    - |
+      if [ ! -s "$SUMMARY_PATH" ]; then
+        cat > "$SUMMARY_PATH" <<'EOF'
+      ## Target data validation
+
+      :x: **Validation did not complete.** The workflow failed before it could check this merge request's target data, which usually points at the hub's CI rather than the data itself. The workflow log has the detail.
+      EOF
+      fi
+    - |
+      if [ "$[[ inputs.comment ]]" = "true" ] && [ -f "${ACTIONS_DIR}/gitlab/mr-comment.sh" ]; then
+        bash "${ACTIONS_DIR}/gitlab/mr-comment.sh" "$SUMMARY_PATH" "$COMMENT_HEADER" "${CI_COMMIT_SHA:-}"
+      fi
+  artifacts:
+    when: always
+    expire_in: 7 days
+    paths:
+      - validation-summary.md
