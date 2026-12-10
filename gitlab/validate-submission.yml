@@ -115,7 +115,6 @@ $[[ inputs.job_name ]]:
   # are interpolated inside the script blocks below, where GitLab serializes
   # them as strings.
   variables:
-    GIT_DEPTH: "0"
     R_LIBS: "$CI_PROJECT_DIR/.r-lib"
     HUB_PATH: "$[[ inputs.hub_path ]]"
     ROUND_ID_COL: "$[[ inputs.round_id_col ]]"

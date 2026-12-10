@@ -82,50 +82,54 @@ NOTES_URL="${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/merge_requests/${CI_MERGE_
 
 # Paginate through MR notes to find an existing comment with the marker.
 EXISTING_NOTE_ID=""
-PAGE=1
-while true; do
-  PAGE_JSON="$(
-    curl --fail-with-body -sS \
-      -H "PRIVATE-TOKEN: ${GITLAB_MR_COMMENT_TOKEN}" \
-      "${NOTES_URL}?per_page=100&page=${PAGE}"
-  )"
+if [ -n "${TOKEN_USER_ID}" ]; then
+  PAGE=1
+  while true; do
+    PAGE_JSON="$(
+      curl --fail-with-body -sS \
+        -H "PRIVATE-TOKEN: ${GITLAB_MR_COMMENT_TOKEN}" \
+        "${NOTES_URL}?per_page=100&page=${PAGE}"
+    )"
 
-  EXISTING_NOTE_ID="$(
-    printf '%s' "${PAGE_JSON}" \
-      | jq -r --arg marker "${MARKER}" --arg uid "${TOKEN_USER_ID}" '
-          first(
-            .[]
-            | select((.body // "") | startswith($marker))
-            | select(($uid == "") or ((.author.id | tostring) == $uid))
-            | .id
-          ) // empty
-        '
-  )"
-  if [ -n "${EXISTING_NOTE_ID}" ]; then
-    break
-  fi
+    EXISTING_NOTE_ID="$(
+      printf '%s' "${PAGE_JSON}" \
+        | jq -r --arg marker "${MARKER}" --arg uid "${TOKEN_USER_ID}" '
+            first(
+              .[]
+              | select((.body // "") | startswith($marker))
+              | select((.author.id | tostring) == $uid)
+              | .id
+            ) // empty
+          '
+    )"
+    if [ -n "${EXISTING_NOTE_ID}" ]; then
+      break
+    fi
 
-  NOTE_COUNT="$(printf '%s' "${PAGE_JSON}" | jq 'length')"
-  if [ "${NOTE_COUNT}" -lt 100 ]; then
-    break
-  fi
-  PAGE=$((PAGE + 1))
-done
+    NOTE_COUNT="$(printf '%s' "${PAGE_JSON}" | jq 'length')"
+    if [ "${NOTE_COUNT}" -lt 100 ]; then
+      break
+    fi
+    PAGE=$((PAGE + 1))
+  done
+else
+  echo "Warning: could not determine token user ID; skipping lookup of existing MR comments." >&2
+fi
 
 if [ -n "${EXISTING_NOTE_ID}" ]; then
   echo "Updating existing MR comment (note ${EXISTING_NOTE_ID}, header: ${HEADER})..."
-  curl --fail-with-body -sS -o /dev/null \
+  printf '%s' "${PAYLOAD}" | curl --fail-with-body -sS -o /dev/null \
     -X PUT \
     -H "PRIVATE-TOKEN: ${GITLAB_MR_COMMENT_TOKEN}" \
     -H "Content-Type: application/json" \
-    -d "${PAYLOAD}" \
+    --data-binary @- \
     "${NOTES_URL}/${EXISTING_NOTE_ID}"
 else
   echo "Posting new MR comment (header: ${HEADER})..."
-  curl --fail-with-body -sS -o /dev/null \
+  printf '%s' "${PAYLOAD}" | curl --fail-with-body -sS -o /dev/null \
     -X POST \
     -H "PRIVATE-TOKEN: ${GITLAB_MR_COMMENT_TOKEN}" \
     -H "Content-Type: application/json" \
-    -d "${PAYLOAD}" \
+    --data-binary @- \
     "${NOTES_URL}"
 fi

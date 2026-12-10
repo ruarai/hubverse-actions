@@ -28,10 +28,6 @@ spec:
       default:
         - https://hubverse-org.r-universe.dev
       description: Extra R package repositories (e.g., internal CRAN mirror or r-universe).
-    extra_packages:
-      type: array
-      default: []
-      description: Additional R packages to install via pak notation.
     # GitLab job settings
     stage:
       type: string
@@ -69,7 +65,7 @@ $[[ inputs.job_name ]]:
   image: $[[ inputs.image ]]
   # Only string inputs belong in variables:; GitLab substitutes standalone
   # array/boolean inputs as native YAML types, which variables: rejects.
-  # Non-string inputs (extra_repositories, extra_packages, comment) are
+  # Non-string inputs (extra_repositories, comment) are
   # interpolated inside the script blocks below, where GitLab serializes them
   # as strings.
   variables:
@@ -139,7 +135,6 @@ $[[ inputs.job_name ]]:
       fetch_script "validate-config/summary.R"
     - |
       export EXTRA_REPOSITORIES="$(printf '%s' '$[[ inputs.extra_repositories ]]' | jq -r '.[]')"
-      export EXTRA_PACKAGES="$(printf '%s' '$[[ inputs.extra_packages ]]' | jq -r '.[]')"
       Rscript -e '
         split_lines <- function(x) {
           if (!nzchar(x)) return(character(0))
@@ -148,8 +143,7 @@ $[[ inputs.job_name ]]:
         }
 
         extra_repos <- split_lines(Sys.getenv("EXTRA_REPOSITORIES", ""))
-        extra_pkgs <- split_lines(Sys.getenv("EXTRA_PACKAGES", ""))
-        pkgs <- unique(c("any::hubAdmin", "any::sessioninfo", extra_pkgs))
+        pkgs <- c("any::hubAdmin", "any::sessioninfo")
 
         is_installed <- function(spec) {
           if (!grepl("^(any::)?[A-Za-z][A-Za-z0-9.]*$", spec)) return(FALSE)
