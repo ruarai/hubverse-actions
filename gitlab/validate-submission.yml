@@ -101,6 +101,11 @@ spec:
 $[[ inputs.job_name ]]:
   stage: $[[ inputs.stage ]]
   image: $[[ inputs.image ]]
+  # Only string inputs belong in variables:; GitLab substitutes standalone
+  # array/boolean inputs as native YAML types, which variables: rejects.
+  # Non-string inputs (extra_repositories, extra_packages, and boolean flags)
+  # are interpolated inside the script blocks below, where GitLab serializes
+  # them as strings.
   variables:
     GIT_DEPTH: "0"
     R_LIBS: "$CI_PROJECT_DIR/.r-lib"
@@ -108,17 +113,10 @@ $[[ inputs.job_name ]]:
     ROUND_ID_COL: "$[[ inputs.round_id_col ]]"
     OUTPUT_TYPE_ID_DATATYPE: "$[[ inputs.output_type_id_datatype ]]"
     VALIDATIONS_CFG_PATH: "$[[ inputs.validations_cfg_path ]]"
-    SKIP_SUBMIT_WINDOW_CHECK: "$[[ inputs.skip_submit_window_check ]]"
     FILE_MODIFICATION_CHECK: "$[[ inputs.file_modification_check ]]"
-    ALLOW_SUBMIT_WINDOW_MODS: "$[[ inputs.allow_submit_window_mods ]]"
     SUBMIT_WINDOW_REF_DATE_FROM: "$[[ inputs.submit_window_ref_date_from ]]"
     DERIVED_TASK_IDS: "$[[ inputs.derived_task_ids ]]"
-    VERBOSE: "$[[ inputs.verbose ]]"
-    SHOW_WARNINGS: "$[[ inputs.show_warnings ]]"
-    COMMENT: "$[[ inputs.comment ]]"
     COMMENT_HEADER: "$[[ inputs.comment_header ]]"
-    EXTRA_PACKAGES: '$[[ inputs.extra_packages ]]'
-    EXTRA_REPOSITORIES: '$[[ inputs.extra_repositories ]]'
     ACTIONS_BASE_URL: "$[[ inputs.actions_base_url ]]"
     ACTIONS_DIR: "$CI_PROJECT_DIR/.hubverse-actions"
     SUMMARY_PATH: "$CI_PROJECT_DIR/validation-summary.md"
@@ -160,6 +158,8 @@ $[[ inputs.job_name ]]:
       fetch_script "validate-submission/validate.R"
       fetch_script "validate-submission/summary.R"
     - |
+      export EXTRA_REPOSITORIES='$[[ inputs.extra_repositories ]]'
+      export EXTRA_PACKAGES='$[[ inputs.extra_packages ]]'
       Rscript -e '
         if (!requireNamespace("pak", quietly = TRUE)) install.packages("pak")
         if (!requireNamespace("jsonlite", quietly = TRUE)) pak::pak("jsonlite", upgrade = FALSE)
@@ -178,7 +178,12 @@ $[[ inputs.job_name ]]:
         pak::pak(pkgs, upgrade = FALSE)
       '
   script:
-    - Rscript "${ACTIONS_DIR}/validate-submission/validate.R"
+    - |
+      export SKIP_SUBMIT_WINDOW_CHECK="$[[ inputs.skip_submit_window_check ]]"
+      export ALLOW_SUBMIT_WINDOW_MODS="$[[ inputs.allow_submit_window_mods ]]"
+      export VERBOSE="$[[ inputs.verbose ]]"
+      export SHOW_WARNINGS="$[[ inputs.show_warnings ]]"
+      Rscript "${ACTIONS_DIR}/validate-submission/validate.R"
   after_script:
     - |
       if [ ! -s "$SUMMARY_PATH" ]; then
@@ -189,7 +194,7 @@ $[[ inputs.job_name ]]:
       EOF
       fi
     - |
-      if [ "${COMMENT}" = "true" ] && [ -f "${ACTIONS_DIR}/gitlab/mr-comment.sh" ]; then
+      if [ "$[[ inputs.comment ]]" = "true" ] && [ -f "${ACTIONS_DIR}/gitlab/mr-comment.sh" ]; then
         bash "${ACTIONS_DIR}/gitlab/mr-comment.sh" "$SUMMARY_PATH" "$COMMENT_HEADER" "${CI_COMMIT_SHA:-}"
       fi
   artifacts:

@@ -59,15 +59,17 @@ spec:
 $[[ inputs.job_name ]]:
   stage: $[[ inputs.stage ]]
   image: $[[ inputs.image ]]
+  # Only string inputs belong in variables:; GitLab substitutes standalone
+  # array/boolean inputs as native YAML types, which variables: rejects.
+  # Non-string inputs (extra_repositories, extra_packages, comment) are
+  # interpolated inside the script blocks below, where GitLab serializes them
+  # as strings.
   variables:
     R_LIBS: "$CI_PROJECT_DIR/.r-lib"
     HUB_PATH: "$[[ inputs.hub_path ]]"
     SCHEMA_VERSION: "$[[ inputs.schema_version ]]"
     SCHEMA_BRANCH: "$[[ inputs.schema_branch ]]"
-    COMMENT: "$[[ inputs.comment ]]"
     COMMENT_HEADER: "$[[ inputs.comment_header ]]"
-    EXTRA_REPOSITORIES: '$[[ inputs.extra_repositories ]]'
-    EXTRA_PACKAGES: '$[[ inputs.extra_packages ]]'
     ACTIONS_BASE_URL: "$[[ inputs.actions_base_url ]]"
     ACTIONS_DIR: "$CI_PROJECT_DIR/.hubverse-actions"
     SUMMARY_PATH: "$CI_PROJECT_DIR/validation-summary.md"
@@ -100,6 +102,8 @@ $[[ inputs.job_name ]]:
       fetch_script "validate-config/validate.R"
       fetch_script "validate-config/summary.R"
     - |
+      export EXTRA_REPOSITORIES='$[[ inputs.extra_repositories ]]'
+      export EXTRA_PACKAGES='$[[ inputs.extra_packages ]]'
       Rscript -e '
         if (!requireNamespace("pak", quietly = TRUE)) install.packages("pak")
         if (!requireNamespace("jsonlite", quietly = TRUE)) pak::pak("jsonlite", upgrade = FALSE)
@@ -129,7 +133,7 @@ $[[ inputs.job_name ]]:
       EOF
       fi
     - |
-      if [ "${COMMENT}" = "true" ] && [ -f "${ACTIONS_DIR}/gitlab/mr-comment.sh" ]; then
+      if [ "$[[ inputs.comment ]]" = "true" ] && [ -f "${ACTIONS_DIR}/gitlab/mr-comment.sh" ]; then
         bash "${ACTIONS_DIR}/gitlab/mr-comment.sh" "$SUMMARY_PATH" "$COMMENT_HEADER" "${CI_COMMIT_SHA:-}"
       fi
   artifacts:
