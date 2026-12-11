@@ -5,18 +5,18 @@ set -euo pipefail
 # request's base commit available to git diff, and install R packages along
 # with the system libraries they need.
 #
+# We don't add tzdata-legacy (unlike the GitHub validate-config/action.yaml),
+# instead requiring that any hubs switching to GitLab will deprecate the legacy
+# timezone strings
+#
 # Usage: gitlab/setup.sh <pak-spec>...
 # install-deps.R also reads EXTRA_PACKAGES and EXTRA_REPOSITORIES.
 
-# jq and curl are used by mr-comment.sh. tzdata-legacy provides legacy timezone
-# names (e.g. US/Eastern) that some hubs' admin.json use for the submission
-# window check.
-if ! command -v jq >/dev/null || ! command -v curl >/dev/null || [ ! -f /usr/share/zoneinfo/US/Eastern ]; then
+# jq and curl are used by mr-comment.sh.
+if ! command -v jq >/dev/null || ! command -v curl >/dev/null; then
   if command -v apt-get >/dev/null; then
     apt-get update -qq
-    pkgs="jq curl"
-    if apt-cache show tzdata-legacy >/dev/null 2>&1; then pkgs="$pkgs tzdata-legacy"; fi
-    apt-get install -y -qq --no-install-recommends $pkgs
+    apt-get install -y -qq --no-install-recommends jq curl
   fi
 fi
 
