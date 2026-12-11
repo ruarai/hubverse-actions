@@ -23,10 +23,18 @@ spec:
       default: config-validation
       description: Key identifying the comment so re-running a commit edits it in place.
     # environment / setup
-    extra_repositories:
+    stage:
       type: string
-      default: https://hubverse-org.r-universe.dev
-      description: Extra R package repositories, one per line (e.g., internal CRAN mirror or r-universe).
+      default: test
+      description: Pipeline stage to run the job in. The hub's stages list must include it (GitLab's defaults are build, test and deploy).
+    image:
+      type: string
+      default: rocker/r-ver:4.6.2
+      description: Container image to run in. Needs R and, unless R packages are preinstalled, apt-get and access to a package repository. The package cache is keyed on this name, so use a fixed version tag rather than a moving one such as rocker/r-ver:4 or latest.
+    extra_repositories:
+      type: array
+      default: ["https://hubverse-org.r-universe.dev"]
+      description: Extra R package repositories, as a list (e.g., internal CRAN mirror or r-universe).
     # GitLab hubverse-actions settings
     actions_repo:
       type: string
@@ -40,8 +48,8 @@ spec:
 ---
 
 validate-config:
-  stage: validate
-  image: rocker/r-ver:4.4.2
+  stage: "$[[ inputs.stage ]]"
+  image: "$[[ inputs.image ]]"
   variables:
     R_LIBS: "$CI_PROJECT_DIR/.r-lib"
     HUB_PATH: "$[[ inputs.hub_path ]]"
@@ -49,18 +57,25 @@ validate-config:
     SCHEMA_BRANCH: "$[[ inputs.schema_branch ]]"
     COMMENT: "$[[ inputs.comment ]]"
     COMMENT_HEADER: "$[[ inputs.comment_header ]]"
-    EXTRA_REPOSITORIES: "$[[ inputs.extra_repositories ]]"
     ACTIONS_REPO: "$[[ inputs.actions_repo ]]"
     ACTIONS_REF: "$[[ inputs.actions_ref ]]"
     ACTIONS_DIR: "$CI_PROJECT_DIR/.hubverse-actions"
     SUMMARY_PATH: "$CI_PROJECT_DIR/validation-summary.md"
   cache:
-    key: hubverse-validate-config-r-4.4.2
+    # Keyed on the image, so a new image starts a fresh library rather than
+    # reusing packages built for another R version or OS. GitLab forbids / in a
+    # key, and split() turns the image name into an array whose string form has
+    # none (requires GitLab 19.2).
+    key: "hubverse-validate-config-$[[ inputs.image | split('/') ]]"
     paths:
       - .r-lib/
     when: always
   rules:
-    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    # Merge requests into the default branch, as the GitHub workflows run on
+    # pull requests into main. Unlike them, a merge request that changes only
+    # READMEs still runs, because rules:changes has no negated patterns; it
+    # validates the unchanged config again.
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_TARGET_BRANCH_NAME == $CI_DEFAULT_BRANCH'
       changes:
         - hub-config/**/*
     - if: '$CI_PIPELINE_SOURCE == "web"'
@@ -76,8 +91,10 @@ validate-config:
       git init -q "$ACTIONS_DIR"
       git -C "$ACTIONS_DIR" fetch -q --depth 1 "$repo" "$ACTIONS_REF"
       git -C "$ACTIONS_DIR" checkout -q FETCH_HEAD
-    # Install system tools and R dependencies into $R_LIBS
-    - bash "$ACTIONS_DIR/gitlab/setup.sh" any::hubAdmin any::sessioninfo
+    # Install system tools and R dependencies into $R_LIBS. The array input is
+    # passed here rather than in variables:, which takes only strings; inside a
+    # script line GitLab writes it out as a JSON array.
+    - EXTRA_REPOSITORIES_JSON='$[[ inputs.extra_repositories ]]' bash "$ACTIONS_DIR/gitlab/setup.sh" any::hubAdmin any::sessioninfo
   script:
     - Rscript "$ACTIONS_DIR/validate-config/validate.R"
   after_script:
@@ -91,7 +108,9 @@ validate-config:
       fi
     - |
       if [ "$COMMENT" = "true" ]; then
-        bash "$ACTIONS_DIR/gitlab/mr-comment.sh" "$SUMMARY_PATH" "$COMMENT_HEADER" "$CI_COMMIT_SHA"
+        # A merged results pipeline runs on a temporary merge commit, so key the
+        # comment on the commit the submitter pushed, as GitHub uses head.sha.
+        bash "$ACTIONS_DIR/gitlab/mr-comment.sh" "$SUMMARY_PATH" "$COMMENT_HEADER" "${CI_MERGE_REQUEST_SOURCE_BRANCH_SHA:-$CI_COMMIT_SHA}"
       fi
   artifacts:
     when: always
