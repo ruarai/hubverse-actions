@@ -28,31 +28,11 @@ spec:
       type: string
       default: https://hubverse-org.r-universe.dev
       description: Extra R package repositories, one per line (e.g., internal CRAN mirror or r-universe).
-    # GitLab job settings
-    stage:
-      type: string
-      default: validate
-      description: Pipeline stage in which the validation job runs.
-    job_name:
-      type: string
-      default: validate-config
-      description: Name of the GitLab CI job.
-    image:
-      type: string
-      default: rocker/r-ver:4.4.2
-      description: Container image with R installed.
-    cache_key:
-      type: string
-      default: hubverse-validate-config-r-4.4.2
-      description: Cache key for the R package library.
+    # GitLab hubverse-actions settings
     actions_repo:
       type: string
       default: https://github.com/hubverse-org/hubverse-actions.git
-      description: Git URL of hubverse-actions, used when actions_project is empty.
-    actions_project:
-      type: string
-      default: ""
-      description: Path (e.g. hubverse/hubverse-actions) of a hubverse-actions mirror on this GitLab instance, fetched with CI_JOB_TOKEN.
+      description: Git URL of hubverse-actions, or path (e.g. hubverse/hubverse-actions) of a mirror on this GitLab instance fetched with CI_JOB_TOKEN.
     actions_ref:
       type: string
       default: v2
@@ -60,9 +40,9 @@ spec:
 
 ---
 
-$[[ inputs.job_name ]]:
-  stage: $[[ inputs.stage ]]
-  image: $[[ inputs.image ]]
+validate-config:
+  stage: validate
+  image: rocker/r-ver:4.4.2
   variables:
     R_LIBS: "$CI_PROJECT_DIR/.r-lib"
     HUB_PATH: "$[[ inputs.hub_path ]]"
@@ -72,12 +52,11 @@ $[[ inputs.job_name ]]:
     COMMENT_HEADER: "$[[ inputs.comment_header ]]"
     EXTRA_REPOSITORIES: "$[[ inputs.extra_repositories ]]"
     ACTIONS_REPO: "$[[ inputs.actions_repo ]]"
-    ACTIONS_PROJECT: "$[[ inputs.actions_project ]]"
     ACTIONS_REF: "$[[ inputs.actions_ref ]]"
     ACTIONS_DIR: "$CI_PROJECT_DIR/.hubverse-actions"
     SUMMARY_PATH: "$CI_PROJECT_DIR/validation-summary.md"
   cache:
-    key: "$[[ inputs.cache_key ]]"
+    key: hubverse-validate-config-r-4.4.2
     paths:
       - .r-lib/
     when: always
@@ -89,11 +68,10 @@ $[[ inputs.job_name ]]:
   before_script:
     - command -v git >/dev/null || { apt-get update -qq && apt-get install -y -qq --no-install-recommends git ca-certificates; }
     - |
-      if [ -n "$ACTIONS_PROJECT" ]; then
-        repo="${CI_SERVER_PROTOCOL}://gitlab-ci-token:${CI_JOB_TOKEN}@${CI_SERVER_FQDN}/${ACTIONS_PROJECT}.git"
-      else
-        repo="$ACTIONS_REPO"
-      fi
+      case "$ACTIONS_REPO" in
+        *://* | git@*) repo="$ACTIONS_REPO" ;;
+        *) repo="${CI_SERVER_PROTOCOL}://gitlab-ci-token:${CI_JOB_TOKEN}@${CI_SERVER_FQDN}/${ACTIONS_REPO%.git}.git" ;;
+      esac
       git init -q "$ACTIONS_DIR"
       git -C "$ACTIONS_DIR" fetch -q --depth 1 "$repo" "$ACTIONS_REF"
       git -C "$ACTIONS_DIR" checkout -q FETCH_HEAD
