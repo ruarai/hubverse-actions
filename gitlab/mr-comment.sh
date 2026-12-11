@@ -41,9 +41,6 @@ else
   MARKER="<!-- hubverse-comment:${HEADER} -->"
 fi
 
-# summary.R keeps the summary well under GitLab's comment limit.
-SUMMARY_CONTENT="$(cat "${SUMMARY_FILE}")"
-
 FOOTER=""
 if [ -n "${REVISION}" ]; then
   if [[ "${REVISION}" =~ ^[0-9a-fA-F]{40}$ ]]; then
@@ -54,13 +51,20 @@ if [ -n "${REVISION}" ]; then
   FOOTER=$'\n\n---\n<sub>Results for '"${REV_LABEL}"'</sub>'
 fi
 
-BODY="$(printf '%s\n%s%s' "${MARKER}" "${SUMMARY_CONTENT}" "${FOOTER}")"
-PAYLOAD="$(jq -n --arg body "${BODY}" '{body: $body}')"
+# summary.R keeps the summary well under GitLab's comment limit.
+PAYLOAD="$(
+  jq -n --arg marker "${MARKER}" --rawfile summary "${SUMMARY_FILE}" --arg footer "${FOOTER}" \
+    '{body: "\($marker)\n\($summary)\($footer)"}'
+)"
+
+gl_api() {
+  curl --fail-with-body -sS -H "PRIVATE-TOKEN: ${GITLAB_MR_COMMENT_TOKEN}" "$@"
+}
 
 # Identify the token's own user ID so we only ever edit comments authored by
 # this token (prevents submitters from planting a marker to hijack edits).
 TOKEN_USER_ID="$(
-  curl -sS -H "PRIVATE-TOKEN: ${GITLAB_MR_COMMENT_TOKEN}" "${CI_API_V4_URL}/user" \
+  gl_api "${CI_API_V4_URL}/user" \
     | jq -r '.id // empty' 2>/dev/null || true
 )"
 
@@ -71,11 +75,7 @@ EXISTING_NOTE_ID=""
 if [ -n "${TOKEN_USER_ID}" ]; then
   PAGE=1
   while true; do
-    PAGE_JSON="$(
-      curl --fail-with-body -sS \
-        -H "PRIVATE-TOKEN: ${GITLAB_MR_COMMENT_TOKEN}" \
-        "${NOTES_URL}?per_page=100&page=${PAGE}"
-    )"
+    PAGE_JSON="$(gl_api "${NOTES_URL}?per_page=100&page=${PAGE}")"
 
     EXISTING_NOTE_ID="$(
       printf '%s' "${PAGE_JSON}" \
@@ -104,18 +104,13 @@ fi
 
 if [ -n "${EXISTING_NOTE_ID}" ]; then
   echo "Updating existing MR comment (note ${EXISTING_NOTE_ID}, header: ${HEADER})..."
-  printf '%s' "${PAYLOAD}" | curl --fail-with-body -sS -o /dev/null \
-    -X PUT \
-    -H "PRIVATE-TOKEN: ${GITLAB_MR_COMMENT_TOKEN}" \
-    -H "Content-Type: application/json" \
-    --data-binary @- \
-    "${NOTES_URL}/${EXISTING_NOTE_ID}"
+  METHOD=PUT
+  TARGET_URL="${NOTES_URL}/${EXISTING_NOTE_ID}"
 else
   echo "Posting new MR comment (header: ${HEADER})..."
-  printf '%s' "${PAYLOAD}" | curl --fail-with-body -sS -o /dev/null \
-    -X POST \
-    -H "PRIVATE-TOKEN: ${GITLAB_MR_COMMENT_TOKEN}" \
-    -H "Content-Type: application/json" \
-    --data-binary @- \
-    "${NOTES_URL}"
+  METHOD=POST
+  TARGET_URL="${NOTES_URL}"
 fi
+
+printf '%s' "${PAYLOAD}" | gl_api -o /dev/null -X "${METHOD}" \
+  -H "Content-Type: application/json" --data-binary @- "${TARGET_URL}"
