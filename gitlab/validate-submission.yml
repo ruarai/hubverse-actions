@@ -124,7 +124,9 @@ validate-submission:
         - model-output/**/*
         - model-metadata/*
   before_script:
+    # Ensure git is available (base rocker/r-ver images omit it)
     - command -v git >/dev/null || { apt-get update -qq && apt-get install -y -qq --no-install-recommends git ca-certificates; }
+    # Shallow-fetch hubverse-actions (accepts a Git URL or a same-instance GitLab project path)
     - |
       case "$ACTIONS_REPO" in
         *://* | git@*) repo="$ACTIONS_REPO" ;;
@@ -133,6 +135,7 @@ validate-submission:
       git init -q "$ACTIONS_DIR"
       git -C "$ACTIONS_DIR" fetch -q --depth 1 "$repo" "$ACTIONS_REF"
       git -C "$ACTIONS_DIR" checkout -q FETCH_HEAD
+    # Install system tools and R dependencies into $R_LIBS
     - bash "$ACTIONS_DIR/gitlab/setup.sh" any::hubValidations any::sessioninfo
   script:
     - Rscript "$ACTIONS_DIR/validate-submission/validate.R"
