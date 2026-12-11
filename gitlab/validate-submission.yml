@@ -61,9 +61,8 @@ spec:
       description: Print check-level warnings inline with their checks.
     # commenting
     comment:
-      type: string
-      default: "true"
-      options: ["true", "false"]
+      type: boolean
+      default: true
       description: Post the result as a merge request comment.
     comment_header:
       type: string

@@ -15,9 +15,8 @@ spec:
       description: Branch of the hubverse-schemas repository to read the schema from.
     # commenting
     comment:
-      type: string
-      default: "true"
-      options: ["true", "false"]
+      type: boolean
+      default: true
       description: Post the result as a merge request comment.
     comment_header:
       type: string
